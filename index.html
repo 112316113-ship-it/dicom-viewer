@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+
+    <!-- 載入 DICOM 解析函式庫，負責讀取 DICOM 檔案內容 -->
+    <script src="https://unpkg.com/dicom-parser"></script>
+
+    <!-- 載入 Cornerstone 核心函式庫，用於顯示醫學影像 -->
+    <script src="https://unpkg.com/cornerstone-core"></script>
+
+    <!-- 載入 DICOM 影像載入器，讓 Cornerstone 可以讀取 .dcm 檔案 -->
+    <script src="https://unpkg.com/cornerstone-wado-image-loader"></script>
+
+    <style>
+        /* DICOM 影像顯示容器 */
+        #viewerContainer {
+            position: relative;
+            width: 512px;
+            height: 512px;
+        }
+
+        /* Cornerstone 顯示影像區域 */
+        #dicomElement {
+            width: 100%;
+            height: 100%;
+            background-color: black;
+        }
+
+        /* SVG 疊加層，用來顯示標記框或 AI 辨識結果 */
+        #svgOverlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+    </style>
+</head>
+
+<body>
+
+    <input type="file" id="fileSelector">
+
+    <button id="uploadBtn">上傳</button>
+
+    <!-- DICOM 影像顯示區 -->
+    <div id="viewerContainer">
+
+        <!-- Cornerstone 顯示影像的位置 -->
+        <div id="dicomElement"></div>
+
+        <!-- SVG 標記層 -->
+        <svg id="svgOverlay" viewBox="0 0 512 512">
+
+            <!-- 繪製綠色矩形框，模擬病灶或感興趣區域(ROI) -->
+            <rect x="180"
+                  y="150"
+                  width="150"
+                  height="150"
+                  fill="none"
+                  stroke="lime"
+                  stroke-width="2" />
+        </svg>
+
+    </div>
+
+    <script>
+
+        // 將 Cornerstone 與 DICOM Parser 連結
+        cornerstoneWADOImageLoader.external.cornerstone = cornerstone;
+        cornerstoneWADOImageLoader.external.dicomParser = dicomParser;
+
+        // 取得 DICOM 顯示元素
+        const element = document.getElementById('dicomElement');
+
+        // 啟用 Cornerstone 功能
+        cornerstone.enable(element);
+
+        // 儲存使用者選擇的檔案
+        let selectedFile = null;
+
+        // 當使用者選擇 DICOM 檔案時執行
+        document.getElementById('fileSelector')
+            .addEventListener('change', function (e) {
+
+            // 取得選擇的檔案
+            selectedFile = e.target.files[0];
+
+            // 建立影像 ID
+            const imageId =
+                cornerstoneWADOImageLoader
+                .wadouri.fileManager
+                .add(selectedFile);
+
+            // 載入 DICOM 影像
+            cornerstone.loadImage(imageId)
+                .then(function (image) {
+
+                // 顯示影像
+                cornerstone.displayImage(element, image);
+
+                // 取得影像顯示參數
+                const viewport =
+                    cornerstone.getViewport(element);
+
+                // 設定 Window Width
+                viewport.voi.windowWidth =
+                    image.windowWidth || 400;
+
+                // 設定 Window Center
+                viewport.voi.windowCenter =
+                    image.windowCenter || 40;
+
+                // 套用顯示設定
+                cornerstone.setViewport(
+                    element,
+                    viewport
+                );
+
+                // 同步 SVG 與影像大小
+                syncOverlay();
+            });
+        });
+
+        // 同步 SVG 與 DICOM Canvas 尺寸
+        function syncOverlay() {
+
+            const canvas =
+                element.querySelector('canvas');
+
+            if (!canvas) return;
+
+            const overlay =
+                document.getElementById('svgOverlay');
+
+            overlay.style.width =
+                canvas.style.width;
+
+            overlay.style.height =
+                canvas.style.height;
+        }
+
+        // 視窗改變大小時重新同步
+        window.addEventListener(
+            'resize',
+            syncOverlay
+        );
+
+        // 點擊上傳按鈕
+        document.getElementById('uploadBtn')
+            .addEventListener('click', async function () {
+
+            // 檢查是否已選擇檔案
+            if (!selectedFile) {
+
+                alert("請先選擇 DICOM 檔案");
+                return;
+            }
+
+            // 將 DICOM 檔案轉換為 Base64 格式
+            const getBase64 = (file) =>
+                new Promise((resolve, reject) => {
+
+                const reader =
+                    new FileReader();
+
+                reader.readAsDataURL(file);
+
+                reader.onload = () => {
+
+                    // 取得純 Base64 字串
+                    const base64String =
+                        reader.result.split(',')[1];
+
+                    resolve(base64String);
+                };
+
+                reader.onerror =
+                    error => reject(error);
+            });
+
+            try {
+
+                // 取得 Base64 編碼資料
+                const base64Data =
+                    await getBase64(selectedFile);
+
+                // 建立 FHIR DocumentReference 資源
+                const documentReferencePayload = {
+
+                    "resourceType": "DocumentReference",
+
+                    "status": "current",
+
+                    "docStatus": "final",
+
+                    "type": {
+                        "coding": [{
+                            "system": "http://loinc.org",
+                            "code": "11522-0",
+                            "display": "Medical Image"
+                        }]
+                    },
+
+                    // 病患資訊
+                    "subject": {
+                        "display": "Anonymous Patient"
+                    },
+
+                    // 附件內容
+                    "content": [
+                        {
+                            "attachment": {
+
+                                // 檔案格式
+                                "contentType":
+                                    "application/dicom",
+
+                                // 檔案名稱
+                                "title":
+                                    selectedFile.name,
+
+                                // 建立時間
+                                "creation":
+                                    new Date().toISOString(),
+
+                                // Base64 編碼資料
+                                // 注意：
+                                // 原程式放的是
+                                // "SGVsbG8gV29ybGQ="
+                                // (Hello World)
+                                // 實際應改為 base64Data
+                                "data": base64Data
+                            }
+                        }
+                    ]
+                };
+
+                // 將資料上傳至 FHIR Server
+                const response = await fetch(
+                    "https://hapi.fhir.org/baseR4/DocumentReference",
+                    {
+                        method: "POST",
+
+                        headers: {
+                            "Content-Type":
+                            "application/fhir+json"
+                        },
+
+                        body: JSON.stringify(
+                            documentReferencePayload
+                        )
+                    }
+                );
+
+                // 上傳成功
+                if (response.ok) {
+
+                    const resultData =
+                        await response.json();
+
+                    alert(
+                        `DocumentReference 上傳成功！\nID: ${resultData.id}`
+                    );
+
+                } else {
+
+                    const errText =
+                        await response.text();
+
+                    console.error(errText);
+
+                    alert(
+                        "上傳失敗，請檢查 Console 訊息"
+                    );
+                }
+
+            } catch (error) {
+
+                console.error(error);
+
+                alert(
+                    "處理或連線時發生錯誤"
+                );
+            }
+        });
+
+    </script>
+
+</body>
+</html>
